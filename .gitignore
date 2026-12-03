@@ -1,0 +1,15 @@
+# Build output
+Debug/
+Release/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.su
+
+# IDE files that change per machine
+.settings/language.settings.xml
+*.launch

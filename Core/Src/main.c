@@ -21,6 +21,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "app.h"
+#include "log.h"
 
 /* USER CODE END Includes */
 
@@ -43,14 +45,8 @@
 IWDG_HandleTypeDef hiwdg;
 
 /* USER CODE BEGIN PV */
-#define DEBOUNCE_MS 	50
-#define CLICK_GAP_MS    300
-#define LONG_PRESS_MS   700
-
-volatile uint8_t click_count = 0;					// Number of clicks
-volatile uint32_t last_click_tick = 0;				// Stores the last moment the button was clicked
-volatile uint8_t long_press_active = 0;				// If long press mode is active or not
-volatile uint32_t long_press_release_tick = 0;		// Stores the last moment the button was held during a long press
+/* Main-loop iterations: used later for the CPU-load metric (section 6). */
+volatile uint32_t g_loop_count = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -97,62 +93,26 @@ int main(void)
   MX_GPIO_Init();
   MX_IWDG_Init();
   /* USER CODE BEGIN 2 */
-  //HAL_IWDG_Init(&hiwdg);
+  app_init();
+  log_event(LOG_CMD, "V1 BARE METAL READY");
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  HAL_IWDG_Refresh(&hiwdg);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  uint32_t now = HAL_GetTick();
-	  uint8_t button_down = (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET);	// Checks if the button is being pressed
+    /* Super-loop: every module is a non-blocking state machine driven by
+     * the 1 ms SysTick. Nothing in here waits. */
+    uint32_t now = HAL_GetTick();
 
-	  // Activates long press mode after 1 second
-	  if (button_down && click_count > 0 && !long_press_active && (now - last_click_tick) >= LONG_PRESS_MS)
-	  {
-	      long_press_active = 1;
-	      long_press_release_tick = now;
-	      click_count = 0;
+    app_step(now);      /* button -> arbitration -> buzzer -> LEDs */
+    log_flush();        /* send pending log over USB when it is free */
 
-	      HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_SET);
-	      HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, GPIO_PIN_SET);
-	  }
-
-	  // Leaves long press mode after checking for debounce
-	  if (long_press_active)
-	  {
-	      if (button_down)
-	          long_press_release_tick = now;
-	      else if ((now - long_press_release_tick) > DEBOUNCE_MS)
-	          long_press_active = 0;
-	  }
-
-	  // Normal click mode
-	  if (!button_down && !long_press_active && click_count > 0 && (now - last_click_tick) > CLICK_GAP_MS)
-	  {
-	      uint8_t clicks = click_count;
-	      click_count = 0;
-
-	      switch (clicks)
-	      {
-	          case 1:
-	              HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_SET);
-	              HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, GPIO_PIN_RESET);
-	              break;
-	          case 2:
-	              HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_RESET);
-	              HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, GPIO_PIN_SET);
-	              break;
-	          default:
-	              HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_RESET);
-	              HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, GPIO_PIN_RESET);
-	              break;
-	      }
-	  }
+    HAL_IWDG_Refresh(&hiwdg);
+    g_loop_count++;
   }
   /* USER CODE END 3 */
 }
@@ -179,10 +139,10 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 15;
-  RCC_OscInitStruct.PLL.PLLN = 96;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 336;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -194,10 +154,10 @@ void SystemClock_Config(void)
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
   {
     Error_Handler();
   }
@@ -275,18 +235,13 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* EXTI ISR: kept as short as possible, it only timestamps the edge. */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-	 if (GPIO_Pin == GPIO_PIN_0 && !long_press_active)
-	    {
-	        uint32_t now = HAL_GetTick();
-
-	        if (click_count == 0 || (now - last_click_tick) > DEBOUNCE_MS)
-	        {
-	            click_count++;
-	            last_click_tick = now;
-	        }
-	    }
+  if (GPIO_Pin == GPIO_PIN_0)
+  {
+    button_on_edge_isr();
+  }
 }
 /* USER CODE END 4 */
 

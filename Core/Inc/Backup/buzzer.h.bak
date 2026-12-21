@@ -5,5 +5,7 @@
 
 void buzzer_init(void);
 void buzzer_update(uint32_t now);
+void buzzer_tone(uint32_t hz);
+void buzzer_silence(void);
 
 #endif /* BUZZER_H */

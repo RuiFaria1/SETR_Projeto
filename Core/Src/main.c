@@ -18,17 +18,28 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
+#include <stdarg.h>
+#include <usbd_cdc_if.h>
 #include "button.h"
 #include "buzzer.h"
 #include "leds.h"
+#include "app.h"
 
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+enum
+ {
+  PERIPHERAL_USART, // UART serial device
+  PERIPHERAL_USB // USB serial device
+ };
+
 
 /* USER CODE END PTD */
 
@@ -45,16 +56,17 @@
 /* Private variables ---------------------------------------------------------*/
 IWDG_HandleTypeDef hiwdg;
 
-/* USER CODE BEGIN PV */
-#define LED4_TOGGLE_MS  1000
+TIM_HandleTypeDef htim3;
 
-uint32_t last_led4_toggle_tick = 0;					// Stores the last moment LED4 was toggled
+/* USER CODE BEGIN PV */
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_IWDG_Init(void);
+static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -94,6 +106,8 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_IWDG_Init();
+  MX_USB_DEVICE_Init();
+  MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
   //HAL_IWDG_Init(&hiwdg);
   button_init();
@@ -109,33 +123,20 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  uint32_t now = HAL_GetTick();
+	  uint32_t now = HAL_GetTick(); // Timer
 
-	  button_event_t ev = button_update(now);
-	  buzzer_update(now);
-	  leds_update(now);
+	  // Test
+	  if (now >= 10000 && now < 25000)
+		  app_set_emergency(1, now);
+	  else if (now >= 25000)
+		  app_set_emergency(0, now);
 
-	  // Test: toggle one LED per button event
-	  switch (ev)
-	  {
-		  case BTN_EV_SINGLE: HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin); break;
-		  case BTN_EV_DOUBLE: HAL_GPIO_TogglePin(LED2_GPIO_Port, LED2_Pin); break;
-		  case BTN_EV_TRIPLE: HAL_GPIO_TogglePin(LED3_GPIO_Port, LED3_Pin); break;
-		  case BTN_EV_LONG:   HAL_GPIO_TogglePin(LED4_GPIO_Port, LED4_Pin); break;
-		  default: break;
-	  }
+	  button_event_t ev = button_update(now);	// Current button event
 
+	  app_on_button(ev, now);	// State machine
 
-
-	  // Toggles LED4 every LED4_TOGGLE_MS without blocking
-	  /*
-	  if ((now - last_led4_toggle_tick) >= LED4_TOGGLE_MS)
-	  {
-		last_led4_toggle_tick = now;
-		HAL_GPIO_TogglePin(LED4_GPIO_Port, LED4_Pin);
-	  }
-	  */
-
+	  buzzer_update(now);	// Update buzzer state
+	  leds_update(now);		// Update led state
   }
   /* USER CODE END 3 */
 }
@@ -162,10 +163,10 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 8;
-  RCC_OscInitStruct.PLL.PLLN = 336;
+  RCC_OscInitStruct.PLL.PLLM = 4;
+  RCC_OscInitStruct.PLL.PLLN = 168;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -215,6 +216,55 @@ static void MX_IWDG_Init(void)
 }
 
 /**
+  * @brief TIM3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 83;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 65535;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_PWM_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+  HAL_TIM_MspPostInit(&htim3);
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -230,6 +280,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
+  __HAL_RCC_GPIOC_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, LED1_Pin|LED2_Pin|LED3_Pin|LED4_Pin, GPIO_PIN_RESET);
